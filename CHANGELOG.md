@@ -2,22 +2,18 @@
 
 ## [1.10.0](https://github.com/PetroVoronov/telegram-forward-user-bot/compare/v1.9.0...v1.10.0) (2026-12-29)
 
-
 ### Features
 
 * **exact:** follow one periodically edited message ([b051896](https://github.com/PetroVoronov/telegram-forward-user-bot/commit/b051896114f4de15d161bf2490970cc9d51c9df0))
 * **rules:** set the keywords mode to the existing rules ([b051896](https://github.com/PetroVoronov/telegram-forward-user-bot/commit/b051896114f4de15d161bf2490970cc9d51c9df0))
 
-
 ### Bug Fixes
 
 * **menu:** rename "replay" to "reply" in the rule option ([068a462](https://github.com/PetroVoronov/telegram-forward-user-bot/commit/068a46220b46bd0c508a2fd9b169b4d9c4351656))
 
-
 ### Miscellaneous Chores
 
 * keep the application data and logs out of the npm package and git ([3ba8236](https://github.com/PetroVoronov/telegram-forward-user-bot/commit/3ba823692118e06a0f24a5edbb66d24cf104c30b))
-
 
 ### Documentation
 
