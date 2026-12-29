@@ -16,9 +16,24 @@ describe('applyRuleDefaults', () => {
         expect(rules[0].keywordsGroups[1].caseSensitive).toBe(false);
     });
 
+    test('should set the keywords mode to the rules of the earlier versions', () => {
+        const rules = [{label: 'old'}, {label: 'exact', mode: 'exact'}];
+        expect(applyRuleDefaults(rules)).toBe(true);
+        expect(rules.map((rule) => rule.mode)).toEqual(['keywords', 'exact']);
+    });
+
+    test('should set the missing options of the exact message rules only', () => {
+        const rules = [{mode: 'exact', exactMinInterval: 15}, {mode: 'keywords'}];
+        expect(applyRuleDefaults(rules)).toBe(true);
+        expect(rules[0]).toMatchObject({exactMinInterval: 15, exactScheduleDelay: '0s'});
+        expect(rules[0]).not.toHaveProperty('exactMessage');
+        expect(rules[1]).toEqual({mode: 'keywords'});
+        expect(applyRuleDefaults(rules)).toBe(false);
+    });
+
     test('should report no changes, if all options are set', () => {
-        expect(applyRuleDefaults([{keywordsGroups: [{caseSensitive: true}]}])).toBe(false);
-        expect(applyRuleDefaults([{label: 'no groups'}])).toBe(false);
+        expect(applyRuleDefaults([{mode: 'keywords', keywordsGroups: [{caseSensitive: true}]}])).toBe(false);
+        expect(applyRuleDefaults([{label: 'no groups', mode: 'keywords'}])).toBe(false);
         expect(applyRuleDefaults(undefined)).toBe(false);
         expect(applyRuleDefaults([null])).toBe(false);
     });
@@ -163,6 +178,11 @@ describe('getEnabledRulesForSource', () => {
 
     test('should return all enabled rules of the source', () => {
         expect(getEnabledRulesForSource(rules, 100).map((rule) => rule.label)).toEqual(['first', 'second']);
+    });
+
+    test('should skip the exact message rules, as they are processed separately', () => {
+        const exact = {label: 'exact', enabled: true, mode: 'exact', from: {id: '100'}, to: {id: '300'}};
+        expect(getEnabledRulesForSource([...rules, exact], 100).map((rule) => rule.label)).toEqual(['first', 'second']);
     });
 
     test('should accept the source id as a string', () => {

@@ -9,7 +9,7 @@
 
 ## About
 
-A Telegram user bot that forwards messages between chats, groups, and channels using MTProto API Telegram client library [teleproto](https://github.com/sanyok12345/teleproto) froked from [gramjs](https://github.com/gram-js/gramjs).
+A Telegram user bot that forwards messages between chats, groups, and channels using the MTProto API Telegram client library [teleproto](https://github.com/sanyok12345/teleproto) forked from [gramjs](https://github.com/gram-js/gramjs).
 
 Fully configurable via an intuitive bot menu, using [Telegram Menu Automated](https://github.com/PetroVoronov/telegram-menu-from-structure).
 
@@ -61,7 +61,9 @@ The bot can be used to configure:
       - [Rule Configuration](#rule-configuration)
       - [Label](#label)
       - [Status](#status)
-      - [Process replay on forwarded message](#process-replay-on-forwarded-message)
+      - [Rule mode](#rule-mode)
+      - [Exact message mode](#exact-message-mode)
+      - [Process reply on forwarded message](#process-reply-on-forwarded-message)
       - [Process edits of forwarded message](#process-edits-of-forwarded-message)
       - [Anti fast edit delay](#anti-fast-edit-delay)
       - [Process missed messages](#process-missed-messages)
@@ -103,7 +105,7 @@ docker pull petrovoronov/telegram-forward-user-bot
    cd telegram-forward-user-bot
    ```
 
-   - Or download the source code from the [latest release](https://github.com/PetroVoronov/telegram-forward-user-bot/releases/latest) and extract it.For example for the version 1.4.5:
+   - Or download the source code from the [latest release](https://github.com/PetroVoronov/telegram-forward-user-bot/releases/latest) and extract it. For example, for the version 1.4.5:
 
    ```sh
    wget https://github.com/PetroVoronov/telegram-forward-user-bot/archive/refs/tags/v1.4.5.tar.gz    # download the source code
@@ -155,13 +157,14 @@ The Telegram Forward User Bot supports several command line options to customize
 | `--no-bot`               | `-b`  | Start without the bot instance.                            | boolean | false   | No       |
 | `--login-qr`             |       | Log in the user via QR code instead of the login code.     | boolean | false   | No       |
 | `--debug`                | `-d`  | Enable debug level logging.                                | boolean | false   | No       |
+| `--plain-logs`           |       | Disable ANSI color codes in log output.                    | boolean | false   | No       |
 | `--no-debug-cache`       |       | Disable debug level logging for the Cache instance.        | boolean | false   | No       |
 | `--no-debug-menu`        |       | Disable debug level logging for the Menu instance.         | boolean | false   | No       |
 | `--debug-client-user`    |       | Enable debug level logging for the client "user" instance. | boolean | false   | No       |
 | `--debug-client-bot`     |       | Enable debug level logging for the client "bot" instance.  | boolean | false   | No       |
 | `--command`              | `-c`  | Test menu command from the command line.                   | string  |         | No       |
 | `--help`                 | `-h`  | Display help information.                                  | boolean | false   | No       |
-| `--version`              |       | Display the version of the script.                         | boolean | false   | No       |
+| `--version`              | `-v`  | Display the version of the script.                         | boolean | false   | No       |
 
 ## Running
 
@@ -207,10 +210,10 @@ Due to the limitations of the Docker environment, the application will not be ab
 
 #### Docker Volumes
 
-**You must to map the application data directory to the container:**
+**You must map the application data directory to the container:**
 
-- `/app/data` - for the application data, including the configurations and the some other actual data. Mandatory for the mapping!
-  You can map in on any local directory on the host system or docker volume.
+- `/app/data` - for the application data, including the configuration, the session and other current data. The mapping is mandatory!
+  You can map it to any local directory on the host system or docker volume.
 
 #### Docker first run
 
@@ -250,13 +253,13 @@ So, the first run should be like one of the following:
 
 The `-it` options are needed for the first run, to answer the questions of the application, i.e. the API credentials, the login code or the two-step verification password.
 
-**Important notice: pass all later needed command-line options at first run!\***
+**Important notice: the command-line options are not stored, so pass them on every run.** The refresh and resubscribe intervals can be set permanently in the bot menu instead, see [Configuration Options](#configuration-options).
 
-After the first run the application will store the configuration parameters and additional info - please stop the container by pressing `Ctrl+C` and start it again with the commands from the next section.
+After the first run the API credentials, the bot token and the user session are stored in the `data` directory - please stop the container by pressing `Ctrl+C` and start it again with the commands from the next section.
 
 #### Docker next runs
 
-After the first run you can run the application with the same configuration parameters as the previous run without any additional command-line options.
+After the first run you don't have to pass the API credentials and the bot token again, they are read from the `data` directory. The command-line options have to be passed on every run, if you need them: add them to the end of the command.
 
 To start the application, run the following command:
 
@@ -322,7 +325,7 @@ docker compose up -d
 
 This will start the application with the specified configuration parameters.
 
-The first run (or the [repeated login](#repeated-login)) has to be interactive, to log in the Telegram user. Use `docker compose run`, it allows to answer the questions of the application and shows the QR code:
+The first run (or the [repeated login](#repeated-login)) has to be interactive, to log in the Telegram user. Use `docker compose run`, it allows you to answer the questions of the application and shows the QR code:
 
 ```sh
 docker compose run --rm telegram-forward-user-bot --login-qr
@@ -380,7 +383,7 @@ Used to set the language of the menu. Currently, only four languages are support
 
 #### Refresh Interval
 
-Used to set the interval to refresh data from Telegram servers, in seconds. In some cases the "standard" subscription on changes in sources chats is not working properly, so this interval is used to refresh the not only a list of available chats, but also the messages in the sources chats.
+Used to set the interval to refresh data from Telegram servers, in seconds. In some cases the "standard" subscription on changes in sources chats is not working properly, so this interval is used to refresh not only the list of available chats, but also the messages in the source chats.
 
 ![Configuration for refresh interval](docs/images/config-refresh-interval.png)
 
@@ -424,11 +427,11 @@ To add a new user, use the "Add" button.
 
 ![Adding a new user](docs/images/config-additional-users-add-new.png)
 
-Then simple select appropriate one from the list of available users. The list of available users is limited to the users known by the primary user.
+Then simply select the appropriate one from the list of available users. The list of available users is limited to the users known by the primary user.
 
 ### Forwarding Rules
 
-There are a primary part of the Bot menu - "Forwarding Rules". It is used to configure the rules for forwarding messages between chats/groups/channels. The rules presented as a list (array) of submenu items.
+The primary part of the bot menu is "Forwarding Rules". It is used to configure the rules for forwarding messages between chats/groups/channels. The rules are presented as a list (array) of submenu items.
 
 Each item is a separate rule. The rule can be enabled or disabled. The rule can be configured to forward messages from the source chat to the destination chat. The rule can be configured to filter messages by keywords or phrases.
 
@@ -454,9 +457,39 @@ The label of the rule. It is used to identify the rule in the list of rules.
 
 The rule with the source or destination topic is disabled automatically, if the topic is not available any more (i.e. it is deleted). In this case the bot sends you a notification.
 
-#### Process replay on forwarded message
+#### Rule mode
 
-The flag to process the replay on the forwarded message. If the flag is set, the bot will try to forward the replay on the forwarded message in source chat to the destination chat.
+- **By keywords** (default) - the rule forwards new messages, selected by the [keywords groups](#filtering---keywords-groups).
+- **Exact message** - the rule follows one message, which is periodically edited in the source chat (e.g. a statistics or status post), see [Exact message mode](#exact-message-mode).
+
+The menu hides the options of the other mode. They are kept and restored when the mode is switched back. Only the "Keywords groups" are always shown, but they are not used in the **Exact message** mode.
+
+#### Exact message mode
+
+The rule forwards the current version of one message, even if there are newer messages in the source chat. Each forwarded copy is a snapshot, i.e. it is not updated later.
+
+| Option | Description | Default |
+| --- | --- | --- |
+| **Message** | Link to the message (`https://t.me/name/123` or `https://t.me/c/123456/123`, see "Copy Message Link" in the Telegram app), or its id. The link sets the source chat of the rule (and the topic, if the link contains it), see the notices below. | |
+| **Trigger** | **On refresh** - when the message is edited, **On schedule** - at fixed times, or both. | On refresh |
+| **Minimum interval (on refresh)** | Minimum time between the last forwarded copy (including one sent on schedule) and the next forward on refresh, in minutes. If the message is edited more often, its latest version is forwarded when the interval ends. | 60 |
+| **Schedule (on schedule)** | Every 1, 5, 10, 15, 30 minutes, or 1, 2, 3, 6, 12, 24 hours. It is counted from midnight, i.e. "1 h" means 12:00, 13:00 and so on. | 1 h |
+| **Schedule delay** | Delay of the forward on schedule, selected from the list: 0, 15, 30 seconds, or 1, 2, 3, 4, 5, 10, 15 minutes. Use it if the source updates the message a bit later than the scheduled time, e.g. "1 h" with the delay of 4 minutes forwards at 12:04, 13:04 and so on. | 0 sec |
+| **Only if changed** | Skip the forward on schedule if the message is the same as the last forwarded one. | ON |
+| **Compare image** | Forward the message also if only its image or file is changed. By default only the text is compared, as the same image can be uploaded again. A message without a text is always compared by its image or file. | OFF |
+| **Replace previous** | Delete the previous forwarded copy after the new one is forwarded, to keep only the latest one in the destination chat. | OFF |
+
+**Notices**:
+
+- The source chat is set by the link only if your account has joined it, otherwise the bot sends you a notification. If only the id is entered, select the source chat in the menu.
+- With the trigger **On refresh** the message is forwarded for the first time right after the rule is enabled.
+- The rule is disabled automatically and the bot sends you a notification if the message is deleted.
+- The schedule uses the local time zone. It is usually UTC in Docker, so set the `TZ` environment variable, e.g. `-e TZ=Europe/Kyiv`, if the schedule is longer than one hour.
+- Changing any of these options disables the rule, so enable it again afterwards.
+
+#### Process reply on forwarded message
+
+The flag to process the reply to the forwarded message. If the flag is set, the bot will try to forward the reply to the forwarded message in the source chat to the destination chat.
 
 #### Process edits of forwarded message
 
@@ -464,7 +497,7 @@ The flag to process the edits of the forwarded message. If the flag is set, the 
 
 #### Anti fast edit delay
 
-The delay in seconds to prevent the fast edits of the forwarded message. If the delay is set, the bot will wait for the delay before forwarding the  matched message to prevent a flood of messages in the destination chat.
+The delay in seconds to prevent the fast edits of the forwarded message. If the delay is set, the bot will wait for the delay before forwarding the matched message to prevent a flood of messages in the destination chat.
 
 ![Anti fast edit delay configuration](docs/images/fw-rules-fw-rule-anti-fast-edit-delay.png)
 
@@ -538,7 +571,7 @@ Each keyword has an "Include" attribute, which is a flag indicating whether the 
 
 ![Keyword configuration](docs/images/fw-rules-fw-rule-kws-groups-kws-group-keyword.png)
 
-The "Include All" attribute does not affect keywords with the "Include" attribute set to `false`. This means that no any keyword with the "Include" attribute set to `false` should be present in the message.
+The "Include All" attribute does not affect keywords with the "Include" attribute set to `false`. This means that no keyword with the "Include" attribute set to `false` should be present in the message.
 
 The message is forwarded, if it matches at least one "Keywords group". Additionally:
 

@@ -135,3 +135,6 @@ data
 
 #vscode workspace
 *.code-workspace
+
+# Backup copies of the application data (session, tokens)
+data.save/
