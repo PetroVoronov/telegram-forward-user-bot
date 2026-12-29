@@ -61,6 +61,8 @@ The bot can be used to configure:
       - [Rule Configuration](#rule-configuration)
       - [Label](#label)
       - [Status](#status)
+      - [Rule mode](#rule-mode)
+      - [Exact message mode](#exact-message-mode)
       - [Process replay on forwarded message](#process-replay-on-forwarded-message)
       - [Process edits of forwarded message](#process-edits-of-forwarded-message)
       - [Anti fast edit delay](#anti-fast-edit-delay)
@@ -453,6 +455,35 @@ The label of the rule. It is used to identify the rule in the list of rules.
 **Status** - the status of the rule. The rule can be enabled or disabled. The rule will be applied only if it is enabled.
 
 The rule with the source or destination topic is disabled automatically, if the topic is not available any more (i.e. it is deleted). In this case the bot sends you a notification.
+
+#### Rule mode
+
+- **By keywords** (default) - the rule forwards new messages, selected by the [keywords groups](#filtering---keywords-groups).
+- **Exact message** - the rule follows one message, which is periodically edited in the source chat (i.e. a statistics or a status post), see [Exact message mode](#exact-message-mode).
+
+The menu hides the options of the other mode, they are kept and restored, when the mode is switched back. Only the "Keywords groups" are always shown, but they are not used in the **Exact message** mode.
+
+#### Exact message mode
+
+The rule forwards the current version of one message, even if there are newer messages in the source chat. Each forwarded copy is a snapshot, i.e. it is not updated later.
+
+| Option | Description | Default |
+| --- | --- | --- |
+| **Message** | Link to the message (`https://t.me/name/123` or `https://t.me/c/123456/123`, see "Copy Message Link" in the Telegram app), or its id. The link sets the source chat of the rule (and the topic, if the link contains it), see the notices below. | |
+| **Trigger** | **On refresh** - when the message is edited, **On schedule** - at the fixed time, or both. | On refresh |
+| **Minimum interval (on refresh)** | Minimum interval between forwards on refresh, in minutes. If the message is edited more often, its latest version is forwarded when the interval ends. | 60 |
+| **Schedule (on schedule)** | Every 1, 5, 10, 15, 30 minutes, or 1, 2, 3, 6, 12, 24 hours. It is counted from midnight, i.e. "1 h" means 12:00, 13:00 and so on. | 1 h |
+| **Schedule delay** | Delay of the forward on schedule, selected from the list: 0, 15, 30 seconds, or 1, 2, 3, 4, 5, 10, 15 minutes. Use it if the source updates the message a bit later than the scheduled time, i.e. "1 h" with the delay of 4 minutes forwards at 12:04, 13:04 and so on. | 0 sec |
+| **Only if changed** | Skip the forward on schedule, if the message is the same as the last forwarded one. | ON |
+| **Compare image** | Forward the message also if only its image or file is changed. By default only the text is compared, as the same image can be uploaded again. A message without a text is always compared by its image or file. | OFF |
+| **Replace previous** | Delete the previous forwarded copy after the new one is forwarded, to keep only the latest one in the destination chat. | OFF |
+
+**Notices**:
+
+- The source chat is set by the link only if your account has joined it, otherwise the bot sends you a notification. If only the id is entered, select the source chat in the menu.
+- With the trigger **On refresh** the message is forwarded for the first time right after the rule is enabled.
+- The rule is disabled automatically and the bot sends you a notification, if the message is deleted.
+- The schedule uses the local time zone. It is usually UTC in Docker, so set the `TZ` environment variable, i.e. `-e TZ=Europe/Kyiv`, if you use the schedule longer than one hour.
 
 #### Process replay on forwarded message
 

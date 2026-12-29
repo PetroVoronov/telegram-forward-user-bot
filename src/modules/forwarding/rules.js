@@ -1,3 +1,5 @@
+const {isExactRule, applyExactDefaults, ruleModeKeywords} = require('./exact');
+
 /**
  * Get the forum topic id of a message.
  * A message posted directly in a topic refers to the topic via `replyToMsgId`, a reply inside a topic keeps the topic in
@@ -14,14 +16,14 @@ function getMessageTopicId(message) {
 }
 
 /**
- * Get all enabled forwarding rules for the source chat
+ * Get all enabled forwarding rules for the source chat, except the "Exact message" ones, which are processed separately
  * @param {object[]} forwardRules - The list of forwarding rules
  * @param {number|string} sourceId - The id of the source chat
  * @returns {object[]} The enabled rules with the source chat
  **/
 function getEnabledRulesForSource(forwardRules, sourceId) {
   return Array.isArray(forwardRules)
-    ? forwardRules.filter((rule) => rule?.enabled === true && rule.from?.id === `${sourceId}`)
+    ? forwardRules.filter((rule) => rule?.enabled === true && isExactRule(rule) === false && rule.from?.id === `${sourceId}`)
     : [];
 }
 
@@ -108,6 +110,11 @@ const keywordsGroupDefaults = {
 function applyRuleDefaults(rules) {
   let changed = false;
   for (const rule of Array.isArray(rules) ? rules : []) {
+    if (typeof rule === 'object' && rule !== null && rule.mode === undefined) {
+      rule.mode = ruleModeKeywords;
+      changed = true;
+    }
+    changed = applyExactDefaults(rule) || changed;
     for (const group of Array.isArray(rule?.keywordsGroups) ? rule.keywordsGroups : []) {
       for (const [key, value] of Object.entries(keywordsGroupDefaults)) {
         if (typeof group === 'object' && group !== null && group[key] === undefined) {

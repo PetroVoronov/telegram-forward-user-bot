@@ -13,6 +13,27 @@ const qrcode = require('qrcode-terminal');
 const {setTimeout} = require('node:timers');
 const {securedLogger: log, SecuredLogger} = require('./modules/logging/logging');
 const {getEnabledRulesForSource, isMessageInRuleTopic, getRuleKey, getMessageState, matchKeywords, applyRuleDefaults} = require('./modules/forwarding/rules');
+const {
+  ruleModeKeywords,
+  ruleModeExact,
+  exactTriggerEdit,
+  exactTriggerSchedule,
+  exactTriggerBoth,
+  exactScheduleMinutes,
+  exactScheduleDelays,
+  isExactRule,
+  switchRuleMode,
+  parseMessageReference,
+  isReferenceOfChat,
+  getSourceByReference,
+  isTriggeredByEdit,
+  isTriggeredBySchedule,
+  isScheduleDue,
+  getMessageContent,
+  isContentChanged,
+  getEditDelay,
+  getForwardedIds,
+} = require('./modules/forwarding/exact');
 const {NewMessage, NewMessageEvent} = require('teleproto/events');
 const {EditedMessage} = require('teleproto/events/EditedMessage');
 const {CallbackQuery, CallbackQueryEvent} = require('teleproto/events/CallbackQuery');
@@ -354,6 +375,9 @@ const pendingForwards = {};
 // The last forward request to the destination: destination key -> Promise, see forwardMessage()
 const forwardQueues = {};
 const forwardRulesId = 'forwardRules';
+// State of the "Exact message" rules: rule key -> {ids, text, media, time, forwardedIds}, see runExactRule()
+const exactForwardedId = 'exactForwarded';
+const exactForwarded = cache.getItem(exactForwardedId) || {};
 const topicsCache = {};
 const forumTopicsPageSize = 100;
 const forumTopicsMaxPages = 20;
@@ -407,6 +431,7 @@ let meBot = null;
 let meUserId = -1;
 let fromIds = [];
 let fromIdsWithEdit = [];
+let fromIdsExact = [];
 let clientAsUser = null;
 let clientAsBot = null;
 let clientLogger = null;
@@ -427,6 +452,31 @@ const topicIdPresence = (item, path) => {
     const type = path.slice(0, -1).reduce((acc, key) => (acc[key] !== undefined ? acc[key] : null), item);
     return type?.type === 'topic' ? 'mandatory' : 'none';
   },
+  // Options of the other mode are hidden, see switchRuleMode()
+  keywordsModePresence = (rule) => (isExactRule(rule) ? 'none' : 'mandatory'),
+  exactModePresence = (rule) => (isExactRule(rule) ? 'mandatory' : 'none'),
+  getRuleModes = () =>
+    new Map([
+      [ruleModeKeywords, i18n.__('By keywords')],
+      [ruleModeExact, i18n.__('Exact message')],
+    ]),
+  getExactTriggers = () =>
+    new Map([
+      [exactTriggerEdit, i18n.__('On refresh')],
+      [exactTriggerSchedule, i18n.__('On schedule')],
+      [exactTriggerBoth, i18n.__('On refresh and on schedule')],
+    ]),
+  getExactSchedules = () =>
+    new Map(exactScheduleMinutes.map((value) => [value, value < 60 ? i18n.__('%s min', `${value}`) : i18n.__('%s h', `${value / 60}`)])),
+  exactMessageTemplate = (value) =>
+    value === undefined ? {text: 'https://t.me/name/123, https://t.me/c/123456/123, 123'} : {result: parseMessageReference(value) !== null},
+  getExactScheduleDelays = () =>
+    new Map(
+      Object.entries(exactScheduleDelays).map(([key, seconds]) => [
+        key,
+        seconds < 60 ? i18n.__('%s sec', `${seconds}`) : i18n.__('%s min', `${seconds / 60}`),
+      ]),
+    ),
   getDialogId = async (data, key, force) => {
     const item = data[key],
       result = new Map();
@@ -516,7 +566,7 @@ const topicIdPresence = (item, path) => {
   onEnabledChange = (data, _key, value, _path) => {
     let result = true;
     if (value === true) {
-      result = data.processMissedMaxCount !== undefined && data.processMissedMaxCount !== null;
+      result = isExactRule(data) ? isExactRuleValid(data) : data.processMissedMaxCount !== undefined && data.processMissedMaxCount !== null;
       if (result === true) {
         for (const item of ['from', 'to']) {
           const dialog = getDialogById(data[item].id);
@@ -587,9 +637,101 @@ const topicIdPresence = (item, path) => {
         label: 'Enabled',
         text: 'Enable/disable rule',
       },
+      mode: {
+        type: 'string',
+        presence: 'mandatory',
+        editable: true,
+        sourceType: 'list',
+        source: getRuleModes,
+        default: ruleModeKeywords,
+        onSetReset: ['enabled'],
+        onSetAfter: (data, _key, value) => switchRuleMode(data, value),
+        label: 'Rule mode',
+        text: 'What to forward: new messages selected by keywords, or one exact message which is periodically edited',
+      },
+      exactMessage: {
+        type: 'string',
+        presence: exactModePresence,
+        editable: true,
+        sourceType: 'input',
+        template: exactMessageTemplate,
+        onSetReset: ['enabled'],
+        onSetAfter: (data) => onExactMessageSet(data),
+        label: 'Message',
+        text: 'Link to the message (the source chat is set by it), or its id in the source chat',
+      },
+      exactTrigger: {
+        type: 'string',
+        presence: exactModePresence,
+        editable: true,
+        sourceType: 'list',
+        source: getExactTriggers,
+        onSetReset: ['enabled'],
+        label: 'Trigger',
+        text: 'When to forward the message',
+      },
+      exactMinInterval: {
+        type: 'number',
+        subType: 'integer',
+        options: {
+          min: 0,
+          max: 1440,
+          step: 1,
+        },
+        sourceType: 'input',
+        presence: exactModePresence,
+        editable: true,
+        onSetReset: ['enabled'],
+        label: 'Minimum interval (on refresh)',
+        text: 'Minimum interval between forwards on refresh, in minutes',
+      },
+      exactSchedule: {
+        type: 'number',
+        presence: exactModePresence,
+        editable: true,
+        sourceType: 'list',
+        source: getExactSchedules,
+        onSetReset: ['enabled'],
+        label: 'Schedule (on schedule)',
+        text: 'Interval between forwards on schedule, counted from midnight',
+      },
+      exactScheduleDelay: {
+        type: 'string',
+        presence: exactModePresence,
+        editable: true,
+        sourceType: 'list',
+        source: getExactScheduleDelays,
+        onSetReset: ['enabled'],
+        label: 'Schedule delay',
+        text: 'Delay of the forward on schedule, to wait for the update of the message on source side',
+      },
+      exactOnlyChanged: {
+        type: 'boolean',
+        presence: exactModePresence,
+        editable: true,
+        onSetReset: ['enabled'],
+        label: 'Only if changed',
+        text: 'Skip the forward on schedule, if the message is the same as the last forwarded one',
+      },
+      exactCompareImage: {
+        type: 'boolean',
+        presence: exactModePresence,
+        editable: true,
+        onSetReset: ['enabled'],
+        label: 'Compare image',
+        text: 'Forward the message also if only its image or file is changed, not the text',
+      },
+      exactReplacePrevious: {
+        type: 'boolean',
+        presence: exactModePresence,
+        editable: true,
+        onSetReset: ['enabled'],
+        label: 'Replace previous',
+        text: 'Delete the previous forwarded copy after the new one is forwarded',
+      },
       processReplyOnForwarded: {
         type: 'boolean',
-        presence: 'mandatory',
+        presence: keywordsModePresence,
         editable: true,
         default: false,
         onSetReset: ['enabled'],
@@ -598,7 +740,7 @@ const topicIdPresence = (item, path) => {
       },
       processEditsOnForwarded: {
         type: 'boolean',
-        presence: 'mandatory',
+        presence: keywordsModePresence,
         editable: true,
         default: false,
         onSetReset: ['enabled'],
@@ -614,7 +756,7 @@ const topicIdPresence = (item, path) => {
           step: 1,
         },
         sourceType: 'input',
-        presence: 'mandatory',
+        presence: keywordsModePresence,
         editable: true,
         default: 0,
         onSetReset: ['enabled'],
@@ -630,7 +772,7 @@ const topicIdPresence = (item, path) => {
           step: 1,
         },
         sourceType: 'input',
-        presence: 'mandatory',
+        presence: keywordsModePresence,
         editable: true,
         default: 0,
         onSetReset: ['enabled'],
@@ -717,6 +859,7 @@ const topicIdPresence = (item, path) => {
           },
         },
       },
+      // Shown in both modes: the menu doesn't unregister the nested items of a hidden list, so it would be broken when shown again
       keywordsGroups: {
         type: 'array',
         presence: 'mandatory',
@@ -851,16 +994,20 @@ function updateCommandListeners(force = false) {
 function updateForwardListeners(force = false) {
   if (clientAsUser !== null && clientAsUser.connected === true) {
     // Several rules can have the same source, so the source ids are deduplicated
-    const newFromIds = [...new Set(forwardRules.filter((rule) => rule.enabled).map((rule) => Number(rule.from.id)))],
-      newFromIdsWithEdit = [
-        ...new Set(forwardRules.filter((rule) => rule.enabled && rule.processEditsOnForwarded).map((rule) => Number(rule.from.id))),
+    const keywordsRules = forwardRules.filter((rule) => rule.enabled && isExactRule(rule) === false),
+      newFromIds = [...new Set(keywordsRules.map((rule) => Number(rule.from.id)))],
+      newFromIdsWithEdit = [...new Set(keywordsRules.filter((rule) => rule.processEditsOnForwarded).map((rule) => Number(rule.from.id)))],
+      newFromIdsExact = [
+        ...new Set(forwardRules.filter((rule) => rule.enabled && isTriggeredByEdit(rule)).map((rule) => Number(rule.from.id))),
       ];
     if (
       force ||
       fromIds.length !== newFromIds.length ||
       fromIds.some((id) => !newFromIds.includes(id)) ||
       fromIdsWithEdit.length !== newFromIdsWithEdit.length ||
-      fromIdsWithEdit.some((id) => !newFromIdsWithEdit.includes(id))
+      fromIdsWithEdit.some((id) => !newFromIdsWithEdit.includes(id)) ||
+      fromIdsExact.length !== newFromIdsExact.length ||
+      fromIdsExact.some((id) => !newFromIdsExact.includes(id))
     ) {
       //!  Fix for handlers cleanup
       const eventHandlers = clientAsUser.listEventHandlers();
@@ -878,6 +1025,11 @@ function updateForwardListeners(force = false) {
       if (fromIdsWithEdit.length > 0) {
         log.info(`Starting listen on Edited Messages in : ${stringify(fromIdsWithEdit)}`, logAsUser);
         clientAsUser.addEventHandler((event) => onMessageToForward(event, false, true), new EditedMessage({chats: fromIdsWithEdit}));
+      }
+      fromIdsExact = newFromIdsExact;
+      if (fromIdsExact.length > 0) {
+        log.info(`Starting listen on edits of the exact messages in : ${stringify(fromIdsExact)}`, logAsUser);
+        clientAsUser.addEventHandler(onExactMessageEdit, new EditedMessage({chats: fromIdsExact}));
       }
     }
   }
@@ -919,7 +1071,16 @@ async function invokeForwardMessages(forwardMessageInput, logPrefix) {
   }
 }
 
-function forwardMessage(rule, fromPeer, sourceId, toPeer, messageId, message, messageEditDate, messageIds = [messageId]) {
+/**
+ * Forward the messages to the destination of the rule, after the previous forwards to the same destination
+ * @param {object} rule - The forwarding rule
+ * @param {object} fromPeer - The source chat
+ * @param {object} toPeer - The destination chat
+ * @param {number[]} messageIds - The message, or all parts of the album
+ * @param {string} logPrefix - The log prefix
+ * @returns {Promise<number[]>} The ids of the new messages in the destination
+ **/
+function queueForward(rule, fromPeer, toPeer, messageIds, logPrefix) {
   // All parts of an album (media group) have to be forwarded in one request, otherwise Telegram delivers them as separate messages
   const forwardMessageInput = {
     fromPeer: fromPeer,
@@ -940,12 +1101,14 @@ function forwardMessage(rule, fromPeer, sourceId, toPeer, messageId, message, me
   // Forwards to the same destination are sent one by one: parallel requests can be completed in any order,
   // so the messages were delivered not in the original order (i.e. missed messages after restart)
   const destinationKey = `${rule.to.id}:${rule.to.topicId ?? ''}`,
-    forwarding = (forwardQueues[destinationKey] ?? Promise.resolve()).then(() =>
-      invokeForwardMessages(forwardMessageInput, `[${rule.label}, ${sourceId}, ${messageId}]`),
-    );
+    forwarding = (forwardQueues[destinationKey] ?? Promise.resolve()).then(() => invokeForwardMessages(forwardMessageInput, logPrefix));
   forwardQueues[destinationKey] = forwarding.catch(() => null);
-  return forwarding
-    .then((res) => {
+  return forwarding.then((result) => getForwardedIds(result, forwardMessageInput.randomId));
+}
+
+function forwardMessage(rule, fromPeer, sourceId, toPeer, messageId, message, messageEditDate, messageIds = [messageId]) {
+  return queueForward(rule, fromPeer, toPeer, messageIds, `[${rule.label}, ${sourceId}, ${messageId}]`)
+    .then(() => {
       log.info(`[${rule.label}, ${sourceId}, ${messageId}]: Message is forwarded successfully!`, logAsUser);
       if (messageId > (getMessageState(lastProcessed[rule.from.id])?.id || 0)) {
         lastProcessed[rule.from.id] = {id: messageId, editDate: messageEditDate};
@@ -957,6 +1120,253 @@ function forwardMessage(rule, fromPeer, sourceId, toPeer, messageId, message, me
     .catch((err) => {
       log.warn(`[${rule.label}, ${sourceId}, ${messageId}]: ${err}`, logAsUser);
     });
+}
+
+// "Exact message" rules in progress: rule key -> {again: true if the message is edited meanwhile}
+const exactRunning = new Map();
+// Forwards waiting for the minimum interval: rule key -> timeout
+const exactTimers = new Map();
+const albumMaxSize = 10;
+
+function getExactRuleKey(rule) {
+  return `${getRuleKey(rule)}:${parseMessageReference(rule.exactMessage)?.messageId ?? ''}`;
+}
+
+// The rule can be changed or removed in the menu while it waits, so the actual one is requested
+function getActiveExactRule(ruleKey) {
+  return (cache.getItem(forwardRulesId) || []).find((rule) => rule?.enabled === true && isExactRule(rule) && getExactRuleKey(rule) === ruleKey);
+}
+
+/**
+ * Set the source of the rule by the message link
+ * @param {object} rule - The forwarding rule, changed in place
+ * @param {object} reference - The parsed message link
+ * @returns {boolean} True if the source chat is found
+ **/
+function setSourceByReference(rule, reference) {
+  const source = getSourceByReference(reference, clientDialogs);
+  if (source === null) {
+    return false;
+  }
+  rule.from = source;
+  // The menu keeps the names of the chats of the previous source type, so they are updated
+  const index = (cache.getItem(forwardRulesId) || []).indexOf(rule);
+  for (const key of source.topicId === undefined ? ['id'] : ['id', 'topicId']) {
+    menuRoot.commands[`/${forwardRulesId}#${index}?from$${key}`]?.updateList().catch((err) => {
+      log.warn(`[${rule.label}]: List of sources is not updated! Error is ${stringify(err)}`);
+    });
+  }
+  return true;
+}
+
+/**
+ * Set the source of the rule, when the message link is entered in the menu. If the chat is not known, the dialogs are refreshed,
+ * as the chat can be joined just now. The owner is notified about the result, as the menu is already drawn at this time.
+ * @param {object} rule - The forwarding rule, changed in place
+ **/
+function onExactMessageSet(rule) {
+  const link = rule.exactMessage,
+    reference = parseMessageReference(link);
+  if (reference === null || (reference.chatId === null && reference.username === null) || setSourceByReference(rule, reference)) {
+    return;
+  }
+  refreshDialogs()
+    .catch((err) => {
+      log.warn(`refreshDialogs error: ${stringify(err)}`, logAsUser);
+    })
+    .then(() => {
+      const rules = cache.getItem(forwardRulesId) || [];
+      // The rule can be changed or removed in the menu meanwhile
+      if (rules.includes(rule) === false || rule.exactMessage !== link) {
+        return;
+      }
+      if (setSourceByReference(rule, reference)) {
+        rule.enabled = false;
+        cache.setItem(forwardRulesId, rules);
+        notifyOwner(i18n.__('Rule "%s": the source chat is set by the message link.', rule.label));
+      } else {
+        notifyOwner(i18n.__('Rule "%s": the chat of the message link is not found. Join it first, then enter the link again!', rule.label));
+      }
+    });
+}
+
+/**
+ * Check the options of the "Exact message" rule before it is enabled. The owner is notified about the reason of the refusal.
+ * @param {object} rule - The forwarding rule
+ * @returns {boolean} True if the rule can be enabled
+ **/
+function isExactRuleValid(rule) {
+  const reference = parseMessageReference(rule.exactMessage),
+    entityFrom = getEntityById(rule.from?.id);
+  let reason = null;
+  if (reference === null) {
+    reason = i18n.__('Rule "%s" can not be enabled: the message is not set!', rule.label);
+  } else if (!entityFrom || !getEntityById(rule.to?.id)) {
+    reason = i18n.__('Rule "%s" can not be enabled: the source or destination chat is not set or not available!', rule.label);
+  } else if (isReferenceOfChat(reference, entityFrom) === false) {
+    reason = i18n.__('Rule "%s" can not be enabled: the message link is not from the source chat!', rule.label);
+  }
+  if (reason !== null) {
+    log.warn(reason, logAsUser);
+    notifyOwner(reason);
+  }
+  return reason === null;
+}
+
+/**
+ * Get the followed message, or all parts of the album if it is a part of one
+ * @param {object} entityFrom - The source chat
+ * @param {number} messageId - The message id
+ * @returns {Promise<object[]>} The messages, empty if the message is not available
+ **/
+async function getExactMessages(entityFrom, messageId) {
+  const [message] = await clientAsUser.getMessages(entityFrom, {ids: [messageId]});
+  if (message === undefined || message === null) {
+    return [];
+  }
+  if (!message.groupedId) {
+    return [message];
+  }
+  const firstId = Math.max(messageId - albumMaxSize + 1, 1),
+    ids = Array.from({length: messageId + albumMaxSize - firstId}, (_, index) => firstId + index),
+    neighbors = await clientAsUser.getMessages(entityFrom, {ids});
+  return neighbors.filter((item) => item?.groupedId && `${item.groupedId}` === `${message.groupedId}`).sort((a, b) => a.id - b.id);
+}
+
+/**
+ * Forward the current version of the followed message, if it is needed
+ * @param {string} ruleKey - The rule key, see getExactRuleKey()
+ * @param {boolean} onSchedule - True if it is started by the schedule, false - by the edit or refresh
+ **/
+async function processExactRule(ruleKey, onSchedule) {
+  let rule = getActiveExactRule(ruleKey);
+  const entityFrom = getEntityById(rule?.from.id),
+    entityTo = getEntityById(rule?.to.id);
+  if (rule === undefined || !entityFrom || !entityTo) {
+    log.debug(`[${rule?.label ?? ruleKey}]: Rule is not active or its chats are not available, skipped!`, logAsUser);
+    return;
+  }
+  const {messageId} = parseMessageReference(rule.exactMessage),
+    logPrefix = `[${rule.label}, ${rule.from.id}, ${messageId}]`,
+    messages = await getExactMessages(entityFrom, messageId);
+  // The rule can be switched off while the message was requested
+  rule = getActiveExactRule(ruleKey);
+  if (rule === undefined) {
+    return;
+  }
+  if (messages.length === 0) {
+    log.warn(`${logPrefix}: Rule is disabled, as the message is not available!`, logAsUser);
+    rule.enabled = false;
+    cache.setItem(forwardRulesId, cache.getItem(forwardRulesId));
+    notifyOwner(i18n.__('Rule "%s" is disabled, as its message is not available any more!', rule.label));
+    return;
+  }
+  const state = exactForwarded[ruleKey],
+    content = getMessageContent(messages);
+  if ((onSchedule === false || rule.exactOnlyChanged !== false) && isContentChanged(state, content, rule.exactCompareImage) === false) {
+    log.debug(`${logPrefix}: Exact message is not changed, skipped!`, logAsUser);
+    return;
+  }
+  const delay = onSchedule ? 0 : getEditDelay(state, rule.exactMinInterval, Date.now());
+  if (delay > 0) {
+    log.debug(`${logPrefix}: Exact message is changed, going to be forwarded in ${Math.ceil(delay / 1000)} seconds!`, logAsUser);
+    // The waiting timer is replaced, as the minimum interval can be changed in the menu meanwhile
+    clearTimeout(exactTimers.get(ruleKey));
+    exactTimers.set(
+      ruleKey,
+      setTimeout(() => {
+        exactTimers.delete(ruleKey);
+        runExactRule(ruleKey);
+      }, delay),
+    );
+    return;
+  }
+  const ids = messages.map((message) => message.id),
+    forwardedIds = await queueForward(rule, entityFrom, entityTo, ids, logPrefix);
+  log.info(`${logPrefix}: Exact message is forwarded successfully ${onSchedule ? 'on schedule' : 'on refresh'}!`, logAsUser);
+  clearTimeout(exactTimers.get(ruleKey));
+  exactTimers.delete(ruleKey);
+  exactForwarded[ruleKey] = {ids, ...content, time: Date.now(), forwardedIds};
+  cache.setItem(exactForwardedId, exactForwarded);
+  if (rule.exactReplacePrevious === true && state?.forwardedIds?.length > 0 && forwardedIds.length > 0) {
+    await clientAsUser.deleteMessages(entityTo, state.forwardedIds, {revoke: true}).catch((err) => {
+      log.warn(`${logPrefix}: Previous copy is not deleted! Error is ${err}`, logAsUser);
+    });
+  }
+}
+
+/**
+ * Run the "Exact message" rule. Only one run per rule is active: the schedule is skipped if the previous run is not finished
+ * (i.e. it waits for FloodWait), an edit is checked once more after it.
+ * @param {string} ruleKey - The rule key, see getExactRuleKey()
+ * @param {boolean} onSchedule - True if it is started by the schedule
+ **/
+async function runExactRule(ruleKey, onSchedule = false) {
+  const running = exactRunning.get(ruleKey);
+  if (running !== undefined) {
+    running.again = running.again || onSchedule === false;
+    return;
+  }
+  const run = {again: false};
+  exactRunning.set(ruleKey, run);
+  try {
+    await processExactRule(ruleKey, onSchedule);
+  } catch (err) {
+    log.warn(`[${ruleKey}]: Exact message is not forwarded! Error is ${err}`, logAsUser);
+  } finally {
+    exactRunning.delete(ruleKey);
+  }
+  if (run.again) {
+    await runExactRule(ruleKey);
+  }
+}
+
+function onExactMessageEdit(event) {
+  const peerId = event.message?.peerId,
+    sourceId = `${peerId?.channelId || peerId?.userId || peerId?.chatId || 0}`,
+    messageId = event.message?.id;
+  for (const rule of forwardRules.filter((item) => item.enabled && isTriggeredByEdit(item) && item.from.id === sourceId)) {
+    const ruleKey = getExactRuleKey(rule);
+    // Edit of any album part is an edit of the followed message
+    if (parseMessageReference(rule.exactMessage)?.messageId === messageId || exactForwarded[ruleKey]?.ids?.includes(messageId)) {
+      log.debug(`[${rule.label}, ${sourceId}, ${messageId}]: Exact message is edited!`, logAsUser);
+      runExactRule(ruleKey);
+    }
+  }
+}
+
+let exactScheduleTimeout = null;
+
+/**
+ * Run the scheduled rules at the start of each minute
+ **/
+function exactScheduleInit() {
+  clearTimeout(exactScheduleTimeout);
+  // The small margin guarantees that the timer is not fired just before the minute starts
+  exactScheduleTimeout = setTimeout(
+    () => {
+      const now = new Date();
+      exactScheduleInit();
+      if (clientAsUser?.connected === true) {
+        forwardRules
+          .filter((rule) => rule.enabled && isTriggeredBySchedule(rule) && isScheduleDue(rule.exactSchedule, now))
+          .forEach((rule) => {
+            const ruleKey = getExactRuleKey(rule);
+            // The source can update the message a bit later than the scheduled time
+            setTimeout(
+              () => {
+                // The trigger can be changed in the menu during the delay
+                if (isTriggeredBySchedule(getActiveExactRule(ruleKey))) {
+                  runExactRule(ruleKey, true);
+                }
+              },
+              (exactScheduleDelays[rule.exactScheduleDelay] ?? 0) * 1000,
+            );
+          });
+      }
+    },
+    60000 - (Date.now() % 60000) + 50,
+  );
 }
 
 // Album (media group) parts arrive as separate messages sharing the same groupedId, so they are collected for a short time
@@ -1387,6 +1797,7 @@ menuRoot
                     }
                     refreshDialogsInit(true);
                     resubscribeInit();
+                    exactScheduleInit();
                     const lastBotStartTimeStamp = cache.getItem('botStartTimeStamp', 'number');
                     let timeOut = typeof lastBotStartTimeStamp === 'number' ? Date.now() - lastBotStartTimeStamp : 0;
                     log.debug(
@@ -1721,6 +2132,11 @@ async function refreshDialogsRun() {
         log.warn(`[${rule.label}]: Rule is disabled, as the topic is not available!`, logAsUser);
         rule.enabled = false;
         notifyOwner(i18n.__('Rule "%s" is disabled, as its topic is not available any more!', rule.label));
+      } else if (isExactRule(rule)) {
+        // The edit event can be lost, so the message is checked on each refresh too. Not awaited, to not delay the other rules
+        if (isTriggeredByEdit(rule)) {
+          runExactRule(getExactRuleKey(rule));
+        }
       } else if (dialogFrom !== undefined && dialogFrom !== null) {
         if (rule.processMissedMaxCount > 0) {
           await processRuleMissedMessages(rule, dialogFrom);
