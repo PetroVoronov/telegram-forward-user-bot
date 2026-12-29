@@ -9,3 +9,9 @@ node_modules
 
 # Ignore any files with the .ts extension
 **/*.ts
+
+# Ignore the application data (session, tokens) and its backup copies
+/data*
+
+# Ignore logs
+*.log
