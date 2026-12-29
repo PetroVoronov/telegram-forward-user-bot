@@ -63,7 +63,7 @@ The bot can be used to configure:
       - [Status](#status)
       - [Rule mode](#rule-mode)
       - [Exact message mode](#exact-message-mode)
-      - [Process replay on forwarded message](#process-replay-on-forwarded-message)
+      - [Process reply on forwarded message](#process-reply-on-forwarded-message)
       - [Process edits of forwarded message](#process-edits-of-forwarded-message)
       - [Anti fast edit delay](#anti-fast-edit-delay)
       - [Process missed messages](#process-missed-messages)
@@ -253,13 +253,13 @@ So, the first run should be like one of the following:
 
 The `-it` options are needed for the first run, to answer the questions of the application, i.e. the API credentials, the login code or the two-step verification password.
 
-**Important notice: pass all later needed command-line options at first run!**
+**Important notice: the command-line options are not stored, so pass them on every run.** The refresh and resubscribe intervals can be set permanently in the bot menu instead, see [Configuration Options](#configuration-options).
 
-After the first run the application will store the configuration parameters and additional info - please stop the container by pressing `Ctrl+C` and start it again with the commands from the next section.
+After the first run the API credentials, the bot token and the user session are stored in the `data` directory - please stop the container by pressing `Ctrl+C` and start it again with the commands from the next section.
 
 #### Docker next runs
 
-After the first run you can run the application with the same configuration parameters as the previous run without any additional command-line options.
+After the first run you don't have to pass the API credentials and the bot token again, they are read from the `data` directory. The command-line options have to be passed on every run, if you need them: add them to the end of the command.
 
 To start the application, run the following command:
 
@@ -487,7 +487,7 @@ The rule forwards the current version of one message, even if there are newer me
 - The schedule uses the local time zone. It is usually UTC in Docker, so set the `TZ` environment variable, e.g. `-e TZ=Europe/Kyiv`, if the schedule is longer than one hour.
 - Changing any of these options disables the rule, so enable it again afterwards.
 
-#### Process replay on forwarded message
+#### Process reply on forwarded message
 
 The flag to process the reply to the forwarded message. If the flag is set, the bot will try to forward the reply to the forwarded message in the source chat to the destination chat.
 

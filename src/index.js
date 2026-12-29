@@ -735,7 +735,7 @@ const topicIdPresence = (item, path) => {
         editable: true,
         default: false,
         onSetReset: ['enabled'],
-        label: 'Process replay on forwarded message',
+        label: 'Process reply on forwarded message',
         text: 'Process (i.e. forward) reply on last forwarded message',
       },
       processEditsOnForwarded: {
